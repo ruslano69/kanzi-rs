@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.3 — 2026-10-22
+
+- Reuse the BWT inverse workspace per decode worker across blocks at
+  levels 5–7. On Silesia with one worker, median decode time fell by
+  7.7% / 2.6% / 2.3%; results with four workers were mixed.
+- Reuse two transform buffers per encode worker at levels 3 and 4,
+  avoiding full-block copies when a transform is skipped. Silesia median
+  encode time fell by 5.4–5.6% at level 3 and 4.1–5.5% at level 4
+  with one/four workers. Compressed output remains byte-identical.
+- Add public-API round-trip tests across all levels, block boundaries,
+  varied content and short streaming reads, plus opt-in Silesia benchmarks.
+  See BENCHMARKS.md for the methodology and individual results.
+
 ## 0.2.2 — 2026-09-22
 
 - PyPI packaging fix: LICENSE is now included in the sdist (it lives at

@@ -90,3 +90,120 @@ are the same.
 Reproduce: `cargo build --release`, then time `rust_kanzi.exe
 encodeN`/`decode` against `kanzi.exe -c/-d -l N -j 0` and kanzi-cpp's own
 CLI built the same way.
+
+## BWT decode workspace reuse (2026-10-22)
+
+Comparison of `757aa63` with the change that retains one `Bwt` per decode
+worker across blocks. Intel Core i3-12100, Windows, rustc 1.98.1, release
+build with default features. The baseline was built separately from the
+same sources with `container.rs` restored from `757aa63`.
+
+Uses all 12 original Silesia files, tarred in this order: `dickens mozilla
+mr nci ooffice osdb reymont samba sao webster x-ray xml`. This locally
+created tar is 211,948,032 bytes (the original files total 211,938,580 bytes).
+Its SHA-256 is
+`33e246c2a0db1a7e34183c69d9ed66ffed8275738225fb23064916745122b593`.
+Tar headers/padding differ from the archive used in the older tables above;
+both variants in this comparison read exactly the same new archive.
+
+Timing covers the in-memory public `decompress` call, including its worker
+startup and output allocation, but excludes file I/O, encoding, and equality
+checks. One warm-up followed by five timed decodes per configuration; the
+table reports the median. Default blocks are 4/8/16 MiB at levels 5/6/7.
+These timings are not directly comparable to the whole-process CLI tables.
+
+| Level | Workers | Before (ms) | Reuse (ms) | Decode time change |
+|---|---:|---:|---:|---:|
+| 5 | 1 | 4235.169 | 3907.581 | -7.73% |
+| 6 | 1 | 6522.737 | 6354.500 | -2.58% |
+| 7 | 1 | 9920.475 | 9691.984 | -2.30% |
+| 5 | 4 | 1416.553 | 1359.094 | -4.06% |
+| 6 | 4 | 1992.405 | 1976.764 | -0.79% |
+| 7 | 4 | 3406.919 | 3509.348 | +3.01% |
+
+All 72 decodes (including warm-ups) were byte-for-byte equal to the input.
+Compressed sizes matched between variants: 54,024,984 / 49,515,662 /
+47,308,629 bytes for levels 5/6/7. The clearest improvement is level 5
+with one worker. Small changes should be treated cautiously: for level 7
+with four workers, the best time improved slightly (3352.387 to 3329.696 ms)
+while the median regressed. Peak memory and allocation counts were not measured;
+workspace reuse retains large tables until the worker finishes.
+
+Reproduce the current variant from PowerShell after preparing `verify/silesia.tar`:
+
+```powershell
+$env:KANZI_CORPUS = (Resolve-Path verify/silesia.tar).Path
+foreach ($jobs in @('1', '4')) {
+    $env:KANZI_JOBS = $jobs
+    cargo test --release -p kanzi --test bwt_reuse silesia_bwt_decode -- --ignored --nocapture
+}
+```
+
+The corpus test is explicitly ignored in normal test runs and fails if
+`KANZI_CORPUS` is missing or unreadable. Local full sample logs are under
+`verify/bwt-results/` (gitignored along with the corpus).
+
+## Level 3 transform scratch reuse (2026-10-22)
+
+Same Silesia archive, machine and release settings as the BWT experiment.
+The baseline includes the retained BWT decode workspace; this comparison
+changes only level 3 encoding. Five per-stage destination vectors and
+full-block clones on declined transforms are replaced with two reusable
+vectors owned by each worker. LZX's existing per-worker state is retained.
+
+Timing covers `compress` in memory, with the default 4 MiB blocks. One
+warm-up and five measured runs; decoding and equality checks are outside
+the timed region. Values below are medians, with sequential baseline and
+optimized runs rather than interleaved trials.
+
+| Workers | Before (ms) | Reuse (ms) | Encode time change |
+|---:|---:|---:|---:|
+| 1 | 2119.841 | 2005.089 | -5.41% |
+| 4 | 692.645 | 653.812 | -5.61% |
+
+All 24 corpus round trips passed. All six encodes within each configuration
+were byte-identical, and baseline/optimized archives also matched by SHA-256:
+`a62076c2c25868c1c444115c4fe13df43a0be4aad02e0b32ac5e38e79d72a51e`
+(64,377,102 bytes). Peak memory and allocation counts were not measured;
+two scratch vectors are now retained until each worker finishes.
+
+```powershell
+$env:KANZI_CORPUS = (Resolve-Path verify/silesia.tar).Path
+foreach ($jobs in @('1', '4')) {
+    $env:KANZI_JOBS = $jobs
+    cargo test --release -p kanzi --test encode_buffers silesia_level3_encode -- --ignored --nocapture
+}
+```
+
+Optional `KANZI_ENCODED_OUTPUT` saves the warm-up archive for external
+hash comparisons. Local logs and before/after archives are under
+`verify/bwt-results/encode-*`.
+
+## Level 4 transform scratch reuse (2026-10-22)
+
+Same corpus, machine, default 4 MiB blocks and measurement method as the
+level 3 experiment. Baseline already includes BWT workspace reuse and
+level 3 scratch reuse; only level 4 encoding changes here. Its six-stage
+TEXT/UTF/EXE/PACK/MM/ROLZ chain now uses two reusable vectors per worker,
+retaining the existing ROLZ state and avoiding copies on declined stages.
+
+| Workers | Before (ms) | Reuse (ms) | Encode time change |
+|---:|---:|---:|---:|
+| 1 | 4415.497 | 4236.025 | -4.06% |
+| 4 | 1439.984 | 1360.127 | -5.55% |
+
+All 24 corpus round trips passed; compressed archives were identical
+within and between variants, at 60,710,124 bytes and SHA-256
+`b1abd488a1fbe7707f9bba49aa94065a8f28c6dc149d127717f82c187a9f1b08`.
+These are incremental level 4 results, not cumulative gains from the
+previous experiments. Peak memory and allocation counts were not measured.
+
+```powershell
+$env:KANZI_CORPUS = (Resolve-Path verify/silesia.tar).Path
+foreach ($jobs in @('1', '4')) {
+    $env:KANZI_JOBS = $jobs
+    cargo test --release -p kanzi --test encode_buffers silesia_level4_encode -- --ignored --nocapture
+}
+```
+
+Local full samples and archived outputs: `verify/bwt-results/level4-*`.

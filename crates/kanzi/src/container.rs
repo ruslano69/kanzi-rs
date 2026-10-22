@@ -737,76 +737,77 @@ fn encode_level3_with<I: BlockInput, W: std::io::Write>(
         transform_type,
         block_size,
         &hasher,
-        || LzxCodec::new(true),
-        |lzx, block| encode_block3(block, lzx, block_size, hasher.checksum(block)),
+        || (LzxCodec::new(true), Vec::new(), Vec::new()),
+        |state, block| encode_block3(block, state, block_size, hasher.checksum(block)),
     )
 }
 
-fn encode_block3(data: &[u8], lzx: &mut LzxCodec, block_size: u32, checksum: Option<(u64, u8)>) -> (Vec<u8>, u64) {
+fn encode_block3(
+    data: &[u8],
+    state: &mut (LzxCodec, Vec<u8>, Vec<u8>),
+    block_size: u32,
+    checksum: Option<(u64, u8)>,
+) -> (Vec<u8>, u64) {
     let block_len = data.len();
-
     if block_len <= SMALL_BLOCK_SIZE {
         return finish_block(data.to_vec(), block_len, true, 0, checksum);
     }
 
-    // Stage 1: TEXT (real implementation, see text_codec.rs). The data type
-    // accompanies both outcomes (Go's ctx["dataType"] side effect) and feeds
-    // the PACK stage below.
-    let mut text_dst = vec![0u8; text_codec::max_encoded_len(block_len)];
-    let (stage1_out, skip_text, dt_text): (Vec<u8>, u8, DataType) =
-        match text_codec::forward(data, &mut text_dst, block_size, false) {
-            Ok((_, n, dt)) => {
-                text_dst.truncate(n);
-                (text_dst, 0, dt)
-            }
-            Err((_, dt)) => (data.to_vec(), 1, dt),
-        };
+    // Keep only the current transform result and one destination per worker.
+    // A declined transform may modify scratch, but never replaces current.
+    let (lzx, current, scratch) = state;
+    current.clear();
+    current.extend_from_slice(data);
 
-    // Stage 2: UTF (real implementation, see utf.rs). The data type threads
-    // through to PACK below (Go's ctx["dataType"]).
-    let mut utf_dst = vec![0u8; utf::max_encoded_len(stage1_out.len())];
-    let (stage2_out, skip_utf, dt_utf): (Vec<u8>, u8, DataType) =
-        match utf::forward(&stage1_out, &mut utf_dst, dt_text) {
-            Ok((_, n, dt)) => {
-                utf_dst.truncate(n);
-                (utf_dst, 0, dt)
-            }
-            Err((_, dt)) => (stage1_out.clone(), 1, dt),
-        };
-
-    // Stage 3: PACK (real implementation, see alias.rs; onlyDNA=false).
-    // The data type threads through to MM below (Go's ctx["dataType"]).
-    let mut pack_dst = vec![0u8; alias::max_encoded_len(stage2_out.len())];
-    let (stage3_out, skip_pack, dt_pack): (Vec<u8>, u8, DataType) =
-        match alias::forward(&stage2_out, &mut pack_dst, dt_utf, false) {
-            Ok((_, n, dt)) => {
-                pack_dst.truncate(n);
-                (pack_dst, 0, dt)
-            }
-            Err((_, dt)) => (stage2_out.clone(), 1, dt),
-        };
-
-    // Stage 4: MM/FSD (real implementation, see fsd.rs)
-    let mut mm_dst = vec![0u8; fsd::max_encoded_len(stage3_out.len())];
-    let (stage4_out, skip_mm): (Vec<u8>, u8) = match fsd::forward(&stage3_out, &mut mm_dst, dt_pack)
-    {
-        Ok((_, n, _)) => {
-            mm_dst.truncate(n);
-            (mm_dst, 0)
+    scratch.resize(text_codec::max_encoded_len(current.len()), 0);
+    let (skip_text, dt_text) = match text_codec::forward(current, scratch, block_size, false) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
         }
-        Err(_) => (stage3_out.clone(), 1),
+        Err((_, dt)) => (1, dt),
     };
 
-    // Stage 5: LZX (real implementation, extra=true, reused from level 1)
-    let mut lzx_dst = vec![0u8; LzxCodec::max_encoded_len(stage4_out.len())];
-    let (stage5_out, skip_lzx): (Vec<u8>, u8) =
-        match lzx.forward(&stage4_out, &mut lzx_dst, lzx::MIN_MATCH4) {
-            Ok((_, n)) => {
-                lzx_dst.truncate(n);
-                (lzx_dst, 0)
-            }
-            Err(_) => (stage4_out.clone(), 1),
-        };
+    scratch.resize(utf::max_encoded_len(current.len()), 0);
+    let (skip_utf, dt_utf) = match utf::forward(current, scratch, dt_text) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
+
+    scratch.resize(alias::max_encoded_len(current.len()), 0);
+    let (skip_pack, dt_pack) = match alias::forward(current, scratch, dt_utf, false) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
+
+    scratch.resize(fsd::max_encoded_len(current.len()), 0);
+    let skip_mm = match fsd::forward(current, scratch, dt_pack) {
+        Ok((_, n, _)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            0
+        }
+        Err(_) => 1,
+    };
+
+    scratch.resize(LzxCodec::max_encoded_len(current.len()), 0);
+    let skip_lzx = match lzx.forward(current, scratch, lzx::MIN_MATCH4) {
+        Ok((_, n)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            0
+        }
+        Err(_) => 1,
+    };
 
     let skip_flags: u8 = (skip_text << 7)
         | (skip_utf << 6)
@@ -814,14 +815,12 @@ fn encode_block3(data: &[u8], lzx: &mut LzxCodec, block_size: u32, checksum: Opt
         | (skip_mm << 4)
         | (skip_lzx << 3)
         | 0x07;
-
     let mut henc = HuffmanEncoder::new();
     let mut ebw = BitWriter::new();
-    henc.write(&stage5_out, &mut ebw);
+    henc.write(current, &mut ebw);
     let entropy_payload = ebw.finish_with_len();
-
-    let normal = finish_block_multi(entropy_payload, stage5_out.len(), false, skip_flags, 5, checksum);
-    maybe_transformed_copy(normal, &stage5_out, skip_flags, 5, checksum)
+    let normal = finish_block_multi(entropy_payload, current.len(), false, skip_flags, 5, checksum);
+    maybe_transformed_copy(normal, current, skip_flags, 5, checksum)
 }
 
 /// Encodes `data` as a complete level-4
@@ -852,87 +851,86 @@ fn encode_level4_with<I: BlockInput, W: std::io::Write>(
         transform_type,
         block_size,
         &hasher,
-        RolzCodec::new, |rolz, block| {
-        encode_block4(block, rolz, block_size, hasher.checksum(block))
-    },
+        || (RolzCodec::new(), Vec::new(), Vec::new()),
+        |state, block| encode_block4(block, state, block_size, hasher.checksum(block)),
     )
 }
 
-fn encode_block4(data: &[u8], rolz: &mut RolzCodec, block_size: u32, checksum: Option<(u64, u8)>) -> (Vec<u8>, u64) {
+fn encode_block4(
+    data: &[u8],
+    state: &mut (RolzCodec, Vec<u8>, Vec<u8>),
+    block_size: u32,
+    checksum: Option<(u64, u8)>,
+) -> (Vec<u8>, u64) {
     let block_len = data.len();
-
     if block_len <= SMALL_BLOCK_SIZE {
         return finish_block(data.to_vec(), block_len, true, 0, checksum);
     }
 
-    // Stage 1: TEXT (real implementation, see text_codec.rs)
-    let mut text_dst = vec![0u8; text_codec::max_encoded_len(block_len)];
-    let (stage1_out, skip_text, dt_text): (Vec<u8>, u8, DataType) =
-        match text_codec::forward(data, &mut text_dst, block_size, false) {
-            Ok((_, n, dt)) => {
-                text_dst.truncate(n);
-                (text_dst, 0, dt)
-            }
-            Err((_, dt)) => (data.to_vec(), 1, dt),
-        };
+    // Reuse two transform buffers per worker; declined stages keep current.
+    let (rolz, current, scratch) = state;
+    current.clear();
+    current.extend_from_slice(data);
 
-    // Stage 2: UTF (real implementation, see utf.rs). The data type threads
-    // through to PACK below (Go's ctx["dataType"]).
-    let mut utf_dst = vec![0u8; utf::max_encoded_len(stage1_out.len())];
-    let (stage2_out, skip_utf, dt_utf): (Vec<u8>, u8, DataType) =
-        match utf::forward(&stage1_out, &mut utf_dst, dt_text) {
-            Ok((_, n, dt)) => {
-                utf_dst.truncate(n);
-                (utf_dst, 0, dt)
-            }
-            Err((_, dt)) => (stage1_out.clone(), 1, dt),
-        };
+    scratch.resize(text_codec::max_encoded_len(current.len()), 0);
+    let (skip_text, dt_text) = match text_codec::forward(current, scratch, block_size, false) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
 
-    // Stage 3: EXE (real implementation, see exe.rs). The data type threads
-    // through to PACK below (Go's ctx["dataType"]).
-    let mut exe_dst = vec![0u8; exe::max_encoded_len(stage2_out.len())];
-    let (stage3_out, skip_exe, dt_exe): (Vec<u8>, u8, DataType) =
-        match exe::forward(&stage2_out, &mut exe_dst, dt_utf) {
-            Ok((_, n, dt)) => {
-                exe_dst.truncate(n);
-                (exe_dst, 0, dt)
-            }
-            Err((_, dt)) => (stage2_out.clone(), 1, dt),
-        };
+    scratch.resize(utf::max_encoded_len(current.len()), 0);
+    let (skip_utf, dt_utf) = match utf::forward(current, scratch, dt_text) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
 
-    // Stage 4: PACK (real implementation, see alias.rs; onlyDNA=false)
-    let mut pack_dst = vec![0u8; alias::max_encoded_len(stage3_out.len())];
-    let (stage4_out, skip_pack, dt_pack): (Vec<u8>, u8, DataType) =
-        match alias::forward(&stage3_out, &mut pack_dst, dt_exe, false) {
-            Ok((_, n, dt)) => {
-                pack_dst.truncate(n);
-                (pack_dst, 0, dt)
-            }
-            Err((_, dt)) => (stage3_out.clone(), 1, dt),
-        };
+    scratch.resize(exe::max_encoded_len(current.len()), 0);
+    let (skip_exe, dt_exe) = match exe::forward(current, scratch, dt_utf) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
 
-    // Stage 5: MM/FSD (real implementation, see fsd.rs). The data type
-    // threads through to ROLZ below (Go's ctx["dataType"]).
-    let mut mm_dst = vec![0u8; fsd::max_encoded_len(stage4_out.len())];
-    let (stage5_out, skip_mm, dt_mm): (Vec<u8>, u8, DataType) =
-        match fsd::forward(&stage4_out, &mut mm_dst, dt_pack) {
-            Ok((_, n, dt)) => {
-                mm_dst.truncate(n);
-                (mm_dst, 0, dt)
-            }
-            Err((_, dt)) => (stage4_out.clone(), 1, dt),
-        };
+    scratch.resize(alias::max_encoded_len(current.len()), 0);
+    let (skip_pack, dt_pack) = match alias::forward(current, scratch, dt_exe, false) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
 
-    // Stage 6: ROLZ (real implementation, see rolz.rs)
-    let mut rolz_dst = vec![0u8; crate::rolz::max_encoded_len(stage5_out.len())];
-    let (stage6_out, skip_rolz): (Vec<u8>, u8) =
-        match rolz.forward(&stage5_out, &mut rolz_dst, dt_mm) {
-            Ok((_, n, _)) => {
-                rolz_dst.truncate(n);
-                (rolz_dst, 0)
-            }
-            Err(_) => (stage5_out.clone(), 1),
-        };
+    scratch.resize(fsd::max_encoded_len(current.len()), 0);
+    let (skip_mm, dt_mm) = match fsd::forward(current, scratch, dt_pack) {
+        Ok((_, n, dt)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            (0, dt)
+        }
+        Err((_, dt)) => (1, dt),
+    };
+
+    scratch.resize(crate::rolz::max_encoded_len(current.len()), 0);
+    let skip_rolz = match rolz.forward(current, scratch, dt_mm) {
+        Ok((_, n, _)) => {
+            scratch.truncate(n);
+            std::mem::swap(current, scratch);
+            0
+        }
+        Err(_) => 1,
+    };
 
     // 6-transform sequence: top 6 skip bits used, low 2 stay set (Go's
     // _TRANSFORM_SKIP_MASK = 0xFF with one bit cleared per applied stage).
@@ -948,7 +946,7 @@ fn encode_block4(data: &[u8], rolz: &mut RolzCodec, block_size: u32, checksum: O
     // form's header alone already makes it bigger than the raw payload, so
     // Go's strict < rule always selects transformed-copy here -- build it
     // directly (post_len > 0 always: blocks are non-empty).
-    finish_block_transformed_copy(&stage6_out, skip_flags, 6, checksum)
+    finish_block_transformed_copy(current, skip_flags, 6, checksum)
 }
 
 /// Encodes `data` as a complete level-5 (TEXT+UTF+BWT+RANK+ZRLT & ANS0)
@@ -1739,6 +1737,7 @@ fn apply_inverse_transforms(
     block_size: u32,
     entropy_tpaqx: bool,
     pool: &BufPool,
+    bwt: &mut Bwt,
 ) -> Result<Vec<u8>, String> {
     if transform_type == 0 {
         // Level 0 (store): the one forced slot is NONE_TYPE, a pure
@@ -2025,7 +2024,7 @@ fn apply_inverse_transforms(
         } else {
             // In place: BWT's inverse needs no separate output buffer.
             let mut stage = stage;
-            Bwt::new().inverse_in_place(&mut stage).map_err(|e| e.to_string())?;
+            bwt.inverse_in_place(&mut stage).map_err(|e| e.to_string())?;
             stage
         };
         let t_bwt = t2.elapsed();
@@ -2104,7 +2103,7 @@ fn apply_inverse_transforms(
         } else {
             // In place: BWT's inverse needs no separate output buffer.
             let mut stage = stage;
-            Bwt::new().inverse_in_place(&mut stage).map_err(|e| e.to_string())?;
+            bwt.inverse_in_place(&mut stage).map_err(|e| e.to_string())?;
             stage
         };
 
@@ -2160,7 +2159,7 @@ fn apply_inverse_transforms(
         } else {
             // In place: BWT's inverse needs no separate output buffer.
             let mut stage = stage;
-            Bwt::new().inverse_in_place(&mut stage).map_err(|e| e.to_string())?;
+            bwt.inverse_in_place(&mut stage).map_err(|e| e.to_string())?;
             stage
         };
         let t_bwt = t1.elapsed();
@@ -2291,7 +2290,7 @@ fn apply_inverse_transforms(
 /// as soon as the entropy stage has produced the transform input, so a block
 /// in flight never holds its compressed bytes and its transform buffers at
 /// the same time.
-fn decode_block(block: FramedBlock, hdr: &StreamHeader, debug: bool, pool: &BufPool) -> Result<Vec<u8>, String> {
+fn decode_block(block: FramedBlock, hdr: &StreamHeader, debug: bool, pool: &BufPool, bwt: &mut Bwt) -> Result<Vec<u8>, String> {
     let (block_header, expected_checksum, payload) = {
         let mut br = BitReader::at_bit_pos(&block.bytes, block.bit_off);
         let br = &mut br;
@@ -2344,6 +2343,7 @@ fn decode_block(block: FramedBlock, hdr: &StreamHeader, debug: bool, pool: &BufP
             hdr.block_size,
             hdr.entropy_type == TPAQX_ENTROPY,
             pool,
+            bwt,
         )?
     };
 
@@ -3011,9 +3011,9 @@ fn decode_blocks_ordered<R: std::io::Read>(
     run_ordered(
         workers,
         2 * workers,
-        || (),
+        Bwt::new,
         || reader.next_block(pool),
-        |_, block| decode_block(block, hdr, debug, pool),
+        |bwt, block| decode_block(block, hdr, debug, pool, bwt),
         emit,
     )
 }
