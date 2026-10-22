@@ -32,6 +32,28 @@ impl LzpCodec {
         }
     }
 
+    // Copies a match of `m_len` bytes from `ref_idx` to `dst_idx`. Overlapping
+    // matches (dist < m_len) repeat a period of `dist` bytes: seed one period,
+    // then double the periodic run by copying from its own start, so every
+    // copy reads only bytes already written and never overlaps its target.
+    fn copy_match(dst: &mut [u8], ref_idx: usize, dst_idx: usize, m_len: usize) {
+        let dist = dst_idx - ref_idx;
+
+        if dist >= m_len {
+            dst.copy_within(ref_idx..ref_idx + m_len, dst_idx);
+            return;
+        }
+
+        dst.copy_within(ref_idx..ref_idx + dist, dst_idx);
+        let mut done = dist;
+
+        while done < m_len {
+            let n = done.min(m_len - done);
+            dst.copy_within(dst_idx..dst_idx + n, dst_idx + done);
+            done += n;
+        }
+    }
+
     fn find_match(src: &[u8], src_idx: usize, ref_idx: usize, max_match: usize) -> usize {
         let mut best_len = 0usize;
 
@@ -255,18 +277,7 @@ impl LzpCodec {
                 break;
             }
 
-            // Overlapping copy (ref_idx + m_len may exceed dst_idx), so copy
-            // byte-by-byte like Go's fallback branch always would be safe;
-            // Go special-cases the non-overlapping case for speed via
-            // `copy`, which we mirror with copy_within when safe.
-            if ref_idx + m_len < dst_idx {
-                dst.copy_within(ref_idx..ref_idx + m_len, dst_idx);
-            } else {
-                for i in 0..m_len {
-                    dst[dst_idx + i] = dst[ref_idx + i];
-                }
-            }
-
+            Self::copy_match(dst, ref_idx, dst_idx, m_len);
             dst_idx += m_len;
             ctx = u32::from_le_bytes(dst[dst_idx - 4..dst_idx].try_into().unwrap());
         }
@@ -276,5 +287,28 @@ impl LzpCodec {
         }
 
         Ok((src_idx, dst_idx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LzpCodec;
+
+    #[test]
+    fn copy_match_matches_bytewise_reference() {
+        for dist in 1..=40usize {
+            for m_len in 1..=200usize {
+                let prefix: Vec<u8> = (0..dist).map(|i| (i * 37 + 11) as u8).collect();
+                let mut expected = prefix.clone();
+                for i in 0..m_len {
+                    expected.push(expected[i]);
+                }
+
+                let mut dst = prefix.clone();
+                dst.resize(dist + m_len, 0);
+                LzpCodec::copy_match(&mut dst, 0, dist, m_len);
+                assert_eq!(dst, expected, "dist={dist} m_len={m_len}");
+            }
+        }
     }
 }
