@@ -10,6 +10,11 @@
   copied by doubling the periodic run instead of byte by byte, as
   kanzi-cpp does for short distances. On highly repetitive data the LZP
   inverse alone ran 6-14x faster. Output is unchanged.
+- TEXT decode (`text_codec.rs`): a dictionary word followed by a plain
+  literal (space, punctuation) emits both in one pass. TEXT inverse on
+  4 MiB of text, 12 interleaved A/B rounds: median of per-round minimums
+  10.34 -> 10.14 ms (-1.9%), median of medians -5.7%, faster in 11 of 12
+  rounds. Output is unchanged.
 - CM predictor: `update()` reuses the table offsets computed by `get()`
   and adapts the counters without a branch on the bit. Level 7 decode of
   a 32 MiB noisy table: about 3.6 s to 3.3 s single-threaded. Compressed
