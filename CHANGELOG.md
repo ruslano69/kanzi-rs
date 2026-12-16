@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — 2026-12-16
+## 0.2.4 — 2026-12-16
 
 - LZX inverse: long overlapping short-period matches (distance < 16,
   length >= 32) are copied by doubling; up to ~10% faster on periodic

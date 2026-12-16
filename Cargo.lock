@@ -44,21 +44,21 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "kanzi"
-version = "0.3.0"
+version = "0.2.4"
 dependencies = [
  "libsais",
 ]
 
 [[package]]
 name = "kanzi-cli"
-version = "0.3.0"
+version = "0.2.4"
 dependencies = [
  "kanzi",
 ]
 
 [[package]]
 name = "kanzi-py"
-version = "0.3.0"
+version = "0.2.4"
 dependencies = [
  "kanzi",
  "pyo3",
