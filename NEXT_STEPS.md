@@ -255,3 +255,42 @@ more encode speed. Not attempted -- bigger scope, and loses the
 "encoded output size matches kanzi-go/cpp to the byte" property this
 project has used throughout as a correctness signal, not just a
 performance one.
+
+## L3/L7 decode micro-optimizations: what stuck, what didn't
+
+Context: tabular, compress-once/read-many data, so decode speed is the
+priority. Measured on this noisy box (±8-15%): only interleaved A/B with
+separate binaries, `taskset`, many rounds count. Test data was synthetic
+(repo text; generated Ukrainian TDTP-like XML) -- real TDTP files should
+confirm.
+
+Landed (output byte-identical, tests pass):
+- LZP inverse: `copy_match` with doubling copies for overlapping matches
+  (zeros 26.0->1.8 ms, pattern3 10.9->1.8 ms per 16 MiB).
+- CM (L7): cached `pc1`/`pc2` between `get()` and `update()`, shared
+  `adapt` helper: ~3.6 s -> ~3.3 s on 32 MiB noisy table.
+- TEXT inverse: after a dictionary word, emit a following plain byte
+  directly (`plain[256]` table): ~2% (faster in 11/12 rounds).
+- LZX inverse: doubling copy for overlapping matches with dist < 16 and
+  len >= 32: ~3-10% on periodic data, neutral on text.
+
+Tried, no gain (reverted -- don't retry as-is):
+- Branch-free `decode_bit` in CM: ~30% SLOWER (branches are well
+  predicted on compressible data).
+- `#[inline(always)]` on CM `update`: no median gain.
+- Larger/zeroed stage buffers, `vec![0; n]` vs `BufPool::take`: no gain
+  (callgrind `memset` attribution was misleading: rep stosb per byte).
+- LZP inverse literal batching and 0xFE word-skip: ~3%, within noise.
+- TEXT letter-run fast path: no gain. TEXT is ~45% branch-mispredict
+  bound (`cur >= 128`), cache misses negligible.
+- `utf::inverse` (n <= 128 path): padded 256-entry tables, single alias
+  check, hoisted output-capacity check: ~7% SLOWER (40 -> 43-45 ms per
+  16 MiB). The loop is instruction-bound (~12 instr/symbol), no
+  mispredicts or cache misses; only an `unsafe`/different-layout rewrite
+  could help, not attempted.
+- LZX inverse: already 16-byte block copies; byte loop for short
+  overlapping matches beats doubling (so doubling is gated to len >= 32).
+
+Remaining ideas: CM `get()` i64->i32 arithmetic; multi-threaded BiPSIv2
+fan-out (3-8%, BWT only); larger-block vs 4 MiB tradeoff at L7 (4 MiB:
++17% size, ~1.7x faster multi-thread decode on 4 vCPU).
