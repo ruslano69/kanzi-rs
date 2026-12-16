@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-16
 
+- LZX inverse: long overlapping short-period matches (distance < 16,
+  length >= 32) are copied by doubling; up to ~10% faster on periodic
+  data, neutral on text. Output is unchanged.
 - Python 3.15 support: the PyO3 bindings move from 0.26 (CPython 3.14 at
   most) to 0.30, which builds against 3.15. Verified with a wheel built
   and round-tripped on CPython 3.15.0b4 and 3.13; classifiers, the CI
