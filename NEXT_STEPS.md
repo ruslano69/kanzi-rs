@@ -294,3 +294,6 @@ Tried, no gain (reverted -- don't retry as-is):
 Remaining ideas: CM `get()` i64->i32 arithmetic; multi-threaded BiPSIv2
 fan-out (3-8%, BWT only); larger-block vs 4 MiB tradeoff at L7 (4 MiB:
 +17% size, ~1.7x faster multi-thread decode on 4 vCPU).
+- CM `get()` i64->i32 arithmetic: byte-identical output, but no decode gain
+  (L7, 16 MiB Ukrainian XML, 10 interleaved rounds: min 525 vs 555 ms,
+  medians equal within noise). Reverted; drop this idea.
