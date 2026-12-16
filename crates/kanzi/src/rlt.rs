@@ -15,7 +15,6 @@ const RUN_LEN_ENCODE1: i32 = 224;
 const RUN_LEN_ENCODE2: i32 = (255 - RUN_LEN_ENCODE1) << 8;
 const RUN_THRESHOLD: i32 = 3;
 const MAX_RUN: i32 = 0xFFFF + RUN_LEN_ENCODE2 + RUN_THRESHOLD - 1;
-const MAX_RUN4: i32 = MAX_RUN - 4;
 const MIN_BLOCK_LENGTH: usize = 16;
 
 pub fn max_encoded_len(src_len: usize) -> usize {
@@ -51,7 +50,7 @@ fn emit_run_length(dst: &mut [u8], run: i32) -> usize {
     dst_idx + 1
 }
 
-pub fn forward(src: &[u8], dst: &mut [u8], dt_in: DataType) -> Result<(usize, usize, DataType), (&'static str, DataType)> {
+pub fn forward(src: &[u8], dst: &mut [u8], dt_in: DataType, extra: bool) -> Result<(usize, usize, DataType), (&'static str, DataType)> {
     if src.is_empty() || dst.is_empty() {
         return Ok((0, 0, dt_in));
     }
@@ -94,158 +93,184 @@ pub fn forward(src: &[u8], dst: &mut [u8], dt_in: DataType) -> Result<(usize, us
     }
 
     let escape = min_idx as u8;
-
-    let src_end = src.len() as i32;
-    let src_end4 = src_end - 4;
-    let dst_end = dst.len() as i32;
-    let mut run: i32 = 0;
-    let mut src_idx: i32 = 0;
-    let mut dst_idx: i32 = 0;
-    let mut err: Option<&'static str> = None;
-    let mut prev = src[src_idx as usize];
-    src_idx += 1;
-    dst[dst_idx as usize] = escape;
-    dst_idx += 1;
-    dst[dst_idx as usize] = prev;
+    let has_escape = freqs[min_idx] > 0;
+    let min_run: usize = if extra { RUN_THRESHOLD as usize + 1 } else { RUN_THRESHOLD as usize + 2 };
+    let src_end = src.len();
+    let dst_end = dst.len();
+    let src_end8 = src_end as isize - 8;
+    let mut src_idx = 0usize;
+    let mut dst_idx = 0usize;
+    let mut res = true;
+    dst[dst_idx] = escape;
     dst_idx += 1;
 
-    if prev == escape {
-        dst[dst_idx as usize] = 0;
-        dst_idx += 1;
-    }
+    const MASK_01_6: u64 = 0x0000_0101_0101_0101;
+    const MASK_80_6: u64 = 0x0000_8080_8080_8080;
+    const MASK_01_8: u64 = 0x0101_0101_0101_0101;
+    let esc_mask = MASK_01_6.wrapping_mul(escape as u64);
+    let run_mask: u64 = if min_run == 5 { 0xFFFF_FFFF } else { 0x00FF_FFFF };
+    let max_run = MAX_RUN as usize;
+    let max_run8 = max_run - 8;
 
-    'main: loop {
-        if prev == src[src_idx as usize] {
-            let v = 0x0101_0101u32.wrapping_mul(prev as u32);
-            let word = u32::from_le_bytes(src[src_idx as usize..src_idx as usize + 4].try_into().unwrap());
+    // Main loop: load 8 bytes at a time and test whether the leading
+    // `min_run` bytes are identical (`d1 & run_mask == 0`). Otherwise copy 6
+    // literal bytes at once when they hold no 3-byte repeat and no escape.
+    while (src_idx as isize) < src_end8 {
+        let x = u64::from_le_bytes(src[src_idx..src_idx + 8].try_into().unwrap());
+        let d1 = x ^ (x >> 8);
 
-            if v == word {
-                src_idx += 4;
-                run += 4;
+        if d1 & run_mask != 0 {
+            let d2 = d1 | (d1 >> 8);
+            let mut z = d2.wrapping_sub(MASK_01_6) & !d2;
 
-                if run < MAX_RUN4 && src_idx < src_end4 {
-                    continue 'main;
-                }
-            } else {
-                src_idx += 1;
-                run += 1;
-
-                if prev == src[src_idx as usize] {
-                    src_idx += 1;
-                    run += 1;
-
-                    if prev == src[src_idx as usize] {
-                        src_idx += 1;
-                        run += 1;
-
-                        if run < MAX_RUN4 && src_idx < src_end4 {
-                            continue 'main;
-                        }
-                    }
-                }
-            }
-        }
-
-        if run > RUN_THRESHOLD {
-            if dst_idx + 6 >= dst_end {
-                err = Some("RLT forward transform skip: output buffer is too small");
-                break 'main;
+            if has_escape {
+                let e = x ^ esc_mask;
+                z |= e.wrapping_sub(MASK_01_6) & !e;
             }
 
-            dst[dst_idx as usize] = prev;
-            dst_idx += 1;
+            z &= MASK_80_6;
 
-            if prev == escape {
-                dst[dst_idx as usize] = 0;
-                dst_idx += 1;
-            }
-
-            dst[dst_idx as usize] = escape;
-            dst_idx += 1;
-            dst_idx += emit_run_length(&mut dst[dst_idx as usize..dst_end as usize], run) as i32;
-        } else if prev != escape {
-            if dst_idx + run >= dst_end {
-                err = Some("RLT forward transform skip: output buffer is too small");
-                break 'main;
-            }
-
-            while run > 0 {
-                dst[dst_idx as usize] = prev;
-                dst_idx += 1;
-                run -= 1;
-            }
-        } else {
-            if dst_idx + 2 * run >= dst_end {
-                err = Some("RLT forward transform skip: output buffer is too small");
-                break 'main;
-            }
-
-            while run > 0 {
-                dst[dst_idx as usize] = escape;
-                dst[(dst_idx + 1) as usize] = 0;
-                dst_idx += 2;
-                run -= 1;
-            }
-        }
-
-        prev = src[src_idx as usize];
-        src_idx += 1;
-        run = 1;
-
-        if src_idx >= src_end4 {
-            break 'main;
-        }
-    }
-
-    if err.is_none() {
-        // run == 1
-        if prev != escape {
-            if dst_idx + run < dst_end {
-                while run > 0 {
-                    dst[dst_idx as usize] = prev;
-                    dst_idx += 1;
-                    run -= 1;
-                }
-            }
-        } else if dst_idx + 2 * run < dst_end {
-            while run > 0 {
-                dst[dst_idx as usize] = escape;
-                dst[(dst_idx + 1) as usize] = 0;
-                dst_idx += 2;
-                run -= 1;
-            }
-        }
-
-        // Emit the last few bytes.
-        while src_idx < src_end && dst_idx < dst_end {
-            if src[src_idx as usize] == escape {
-                if dst_idx + 2 >= dst_end {
-                    break;
-                }
-
-                dst[dst_idx as usize] = escape;
-                dst[(dst_idx + 1) as usize] = 0;
-                dst_idx += 2;
-                src_idx += 1;
+            if z == 0 && dst_idx + 8 <= dst_end {
+                dst[dst_idx..dst_idx + 8].copy_from_slice(&x.to_le_bytes());
+                src_idx += 6;
+                dst_idx += 6;
                 continue;
             }
 
-            dst[dst_idx as usize] = src[src_idx as usize];
+            let cur = x as u8;
+
+            if !has_escape || cur != escape {
+                if dst_idx >= dst_end {
+                    res = false;
+                    break;
+                }
+
+                dst[dst_idx] = cur;
+                dst_idx += 1;
+            } else {
+                if dst_idx + 2 >= dst_end {
+                    res = false;
+                    break;
+                }
+
+                dst[dst_idx] = escape;
+                dst[dst_idx + 1] = 0;
+                dst_idx += 2;
+            }
+
             src_idx += 1;
-            dst_idx += 1;
+            continue;
         }
 
-        if src_idx != src_end {
-            err = Some("RLT forward transform skip: output buffer is too small");
-        } else if dst_idx >= src_idx {
-            err = Some("RLT forward transform skip: no compression");
+        let cur = x as u8;
+        let v64 = MASK_01_8.wrapping_mul(cur as u64);
+        let diff0 = x ^ v64;
+        let mut run: usize;
+
+        if diff0 != 0 {
+            run = (diff0.trailing_zeros() >> 3) as usize;
+            src_idx += run;
+        } else {
+            run = 8;
+            src_idx += 8;
+
+            while run < max_run8 && (src_idx as isize) <= src_end8 {
+                let diff = u64::from_le_bytes(src[src_idx..src_idx + 8].try_into().unwrap()) ^ v64;
+
+                if diff == 0 {
+                    src_idx += 8;
+                    run += 8;
+                } else {
+                    let n = (diff.trailing_zeros() >> 3) as usize;
+                    src_idx += n;
+                    run += n;
+                    break;
+                }
+            }
+
+            while run < max_run && src_idx < src_end && src[src_idx] == cur {
+                src_idx += 1;
+                run += 1;
+            }
         }
+
+        if dst_idx + 6 >= dst_end {
+            res = false;
+            break;
+        }
+
+        dst_idx += emit_run(&mut dst[dst_idx..], run as i32, escape, cur);
     }
 
-    match err {
-        None => Ok((src_idx as usize, dst_idx as usize, dt)),
-        Some(e) => Err((e, dt)),
+    if res {
+        // Emit the last few bytes.
+        while src_idx < src_end {
+            let cur = src[src_idx];
+            src_idx += 1;
+            let mut run = 1usize;
+
+            while src_idx < src_end && src[src_idx] == cur {
+                src_idx += 1;
+                run += 1;
+            }
+
+            if run >= min_run {
+                if dst_idx + 6 >= dst_end {
+                    res = false;
+                    break;
+                }
+
+                dst_idx += emit_run(&mut dst[dst_idx..], run as i32, escape, cur);
+            } else if cur != escape {
+                if dst_idx + run >= dst_end {
+                    res = false;
+                    break;
+                }
+
+                for _ in 0..run {
+                    dst[dst_idx] = cur;
+                    dst_idx += 1;
+                }
+            } else {
+                if dst_idx + 2 * run >= dst_end {
+                    res = false;
+                    break;
+                }
+
+                for _ in 0..run {
+                    dst[dst_idx] = escape;
+                    dst[dst_idx + 1] = 0;
+                    dst_idx += 2;
+                }
+            }
+        }
+
+        res = res && src_idx == src_end;
     }
+
+    let mut max_dst = src_idx;
+
+    if src_idx >= 1024 {
+        max_dst -= src_idx >> 10;
+    }
+
+    if !res {
+        Err(("RLT forward transform skip: output buffer is too small", dt))
+    } else if dst_idx >= max_dst {
+        Err(("RLT forward transform skip: no compression", dt))
+    } else {
+        Ok((src_idx, dst_idx, dt))
+    }
+}
+
+/// Emits `val`, the escape and the encoded run length (Go's emitRunLength).
+fn emit_run(dst: &mut [u8], run: i32, escape: u8, val: u8) -> usize {
+    dst[0] = val;
+    dst[1] = 0;
+    let mut idx = if val == escape { 2 } else { 1 };
+    dst[idx] = escape;
+    idx += 1;
+    idx + emit_run_length(&mut dst[idx..], run)
 }
 
 pub fn inverse(src: &[u8], dst: &mut [u8]) -> Result<(usize, usize), &'static str> {
@@ -371,7 +396,7 @@ mod tests {
     fn roundtrip(data: &[u8]) {
         let mut dst = vec![0u8; max_encoded_len(data.len())];
         let (read, written, _dt) =
-            forward(data, &mut dst, DataType::Undefined).expect("forward should not decline");
+            forward(data, &mut dst, DataType::Undefined, false).expect("forward should not decline");
         assert_eq!(read, data.len());
         dst.truncate(written);
 
@@ -417,7 +442,7 @@ mod tests {
     fn declines_input_below_min_block_length() {
         let data = vec![0u8; MIN_BLOCK_LENGTH - 1];
         let mut dst = vec![0u8; max_encoded_len(data.len())];
-        assert!(forward(&data, &mut dst, DataType::Undefined).is_err());
+        assert!(forward(&data, &mut dst, DataType::Undefined, false).is_err());
     }
 
     #[test]

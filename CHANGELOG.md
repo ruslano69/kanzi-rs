@@ -2,6 +2,10 @@
 
 ## 0.2.4 — 2026-12-16
 
+- RLT forward (levels 8/9) ported from current kanzi-go/cpp: 8-byte
+  window main loop and `minRun` (5 for TPAQ, 4 for TPAQX). Encoding of
+  the RLT stage ~4x faster on text (14.6 -> 3.5 ms per 4 MiB); decoder and
+  stream format unchanged, output can differ slightly at level 8.
 - LZX inverse: long overlapping short-period matches (distance < 16,
   length >= 32) are copied by doubling; up to ~10% faster on periodic
   data, neutral on text. Output is unchanged.
