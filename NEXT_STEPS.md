@@ -297,3 +297,7 @@ fan-out (3-8%, BWT only); larger-block vs 4 MiB tradeoff at L7 (4 MiB:
 - CM `get()` i64->i32 arithmetic: byte-identical output, but no decode gain
   (L7, 16 MiB Ukrainian XML, 10 interleaved rounds: min 525 vs 555 ms,
   medians equal within noise). Reverted; drop this idea.
+- BiPSIv2 with 2/4 threads (L7 decode, 16 MiB Ukrainian XML, one block,
+  `KANZI_JOBS=1`): no change (t1 574-623, t2 569-631, t4 564-627 ms).
+  The thread count is already a parameter of `inverse_bipsiv2`; the
+  decode is dominated by CM, not BWT. Not wired; drop this idea.
