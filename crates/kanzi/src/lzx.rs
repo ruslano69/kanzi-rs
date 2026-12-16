@@ -631,6 +631,19 @@ impl LzxCodec {
                 // `dst[refv]` anyway once dist == 1).
                 let b = dst[refv as usize];
                 dst[dst_idx as usize..m_end as usize].fill(b);
+            } else if m_len >= 32 {
+                // Overlapping short-period match: seed one period, then
+                // double the copied run with non-overlapping copies.
+                let (d, r, dd) = (dst_idx as usize, refv as usize, dist as usize);
+                let ml = m_len as usize;
+                dst.copy_within(r..r + dd, d);
+                let mut done = dd;
+
+                while done < ml {
+                    let n = done.min(ml - done);
+                    dst.copy_within(d..d + n, d + done);
+                    done += n;
+                }
             } else {
                 for i in 0..m_len {
                     dst[(dst_idx + i) as usize] = dst[(refv + i) as usize];
