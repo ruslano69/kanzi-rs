@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.4 — 2026-12-16
+
+- RLT forward (levels 8/9) ported from current kanzi-go/cpp: 8-byte
+  window main loop and `minRun` (5 for TPAQ, 4 for TPAQX). Encoding of
+  the RLT stage ~4x faster on text (14.6 -> 3.5 ms per 4 MiB); decoder and
+  stream format unchanged, output can differ slightly at level 8.
+- LZX inverse: long overlapping short-period matches (distance < 16,
+  length >= 32) are copied by doubling; up to ~10% faster on periodic
+  data, neutral on text. Output is unchanged.
+- Python 3.15 support: the PyO3 bindings move from 0.26 (CPython 3.14 at
+  most) to 0.30, which builds against 3.15. Verified with a wheel built
+  and round-tripped on CPython 3.15.0b4 and 3.13; classifiers, the CI
+  matrix and the PyPI wheel interpreters now include 3.14 and 3.15.
+- LZP inverse: overlapping matches (distance below match length) are
+  copied by doubling the periodic run instead of byte by byte, as
+  kanzi-cpp does for short distances. On highly repetitive data the LZP
+  inverse alone ran 6-14x faster. Output is unchanged.
+- TEXT decode (`text_codec.rs`): a dictionary word followed by a plain
+  literal (space, punctuation) emits both in one pass. TEXT inverse on
+  4 MiB of text, 12 interleaved A/B rounds: median of per-round minimums
+  10.34 -> 10.14 ms (-1.9%), median of medians -5.7%, faster in 11 of 12
+  rounds. Output is unchanged.
+- CM predictor: `update()` reuses the table offsets computed by `get()`
+  and adapts the counters without a branch on the bit. Level 7 decode of
+  a 32 MiB noisy table: about 3.6 s to 3.3 s single-threaded. Compressed
+  output is byte-identical.
+
 ## 0.2.3 — 2026-10-22
 
 - Reuse the BWT inverse workspace per decode worker across blocks at

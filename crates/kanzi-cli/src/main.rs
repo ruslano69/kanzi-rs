@@ -253,7 +253,7 @@ fn main() {
         "rlttest" => {
             let data = fs::read(&args[2]).expect("read input");
             let mut dst = vec![0u8; rlt::max_encoded_len(data.len())];
-            match rlt::forward(&data, &mut dst, datatype::DataType::Undefined) {
+            match rlt::forward(&data, &mut dst, datatype::DataType::Undefined, false) {
                 Ok((r, w, dt)) => {
                     dst.truncate(w);
                     fs::write(&args[3], &dst).expect("write output");

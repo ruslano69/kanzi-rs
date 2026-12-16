@@ -742,6 +742,12 @@ pub fn inverse(
 
     let mut err: Option<&'static str> = None;
 
+    let mut plain = [false; 256];
+
+    for b in 0..128u8 {
+        plain[b as usize] = !is_text(b) && b != TC_ESCAPE_TOKEN1 && !(st.is_crlf && b == LF);
+    }
+
     while src_idx < src_end && dst_idx < dst_end {
         let mut cur = src[src_idx];
 
@@ -904,6 +910,18 @@ pub fn inverse(
 
             dst[dst_idx] ^= flip_mask;
             dst_idx += n;
+
+            if src_idx < src_end && dst_idx < dst_end {
+                let next = src[src_idx];
+
+                if next < 128 && plain[next as usize] {
+                    dst[dst_idx] = next;
+                    src_idx += 1;
+                    dst_idx += 1;
+                    word_run = false;
+                    delim_anchor = src_idx as i64 - 1;
+                }
+            }
         } else if cur == TC_ESCAPE_TOKEN1 {
             if src_idx >= src_end {
                 err = Some("truncated escaped literal");

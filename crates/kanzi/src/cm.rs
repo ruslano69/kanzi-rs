@@ -24,6 +24,18 @@ pub struct CmPredictor {
     counter1: Vec<i32>,
     counter2: Vec<i32>,
     idx: usize,
+    /// Counter1 / counter2 row offsets computed by the last `get()`, reused
+    /// by the `update()` that always follows it.
+    pc1: usize,
+    pc2: usize,
+}
+
+/// Moves a counter toward `target` by 1/2^rate of the distance. `target` is
+/// 0 for a 0 bit and `CM_PSCALE - 16` for a 1 bit, which is exactly the
+/// two-branch update of Go's CMPredictor written as one expression.
+#[inline(always)]
+fn adapt(c: &mut i32, target: i32, rate: i32) {
+    *c -= (*c - target) >> rate;
 }
 
 impl CmPredictor {
@@ -50,7 +62,7 @@ impl CmPredictor {
             counter2[c2_idx + CM_COUNTER2_STRIDE + 16] = 65535;
         }
 
-        CmPredictor { c1: 0, c2: 0, ctx: 1, run_mask: 0, counter1, counter2, idx: 0 }
+        CmPredictor { c1: 0, c2: 0, ctx: 1, run_mask: 0, counter1, counter2, idx: 0, pc1: 0, pc2: 0 }
     }
 }
 
@@ -76,6 +88,8 @@ impl Predictor for CmPredictor {
         let pc2 = (pc2_base << 4) + pc2_base;
         let pc1_base = ctx as usize;
         let pc1 = (pc1_base << 8) + pc1_base;
+        self.pc1 = pc1;
+        self.pc2 = pc2;
         let c1tab = &self.counter1;
         let c2tab = &self.counter2;
         let p = unsafe {
@@ -96,32 +110,18 @@ impl Predictor for CmPredictor {
 
     fn update(&mut self, bit: u8) {
         let ctx = self.ctx;
-        let pc2_base = (ctx | self.run_mask) as usize;
-        let pc2 = (pc2_base << 4) + pc2_base;
-        let pc1_base = ctx as usize;
-        let pc1 = (pc1_base << 8) + pc1_base;
+        let pc1 = self.pc1;
+        let pc2 = self.pc2;
         let c1 = pc1 + self.c1 as usize;
         let idx = self.idx;
-        let mut new_ctx = ctx;
+        let target = (bit as i32) * (CM_PSCALE - 16);
+        let new_ctx = (ctx << 1) | bit as i32;
 
         unsafe {
-            if bit == 0 {
-                *self.counter1.get_unchecked_mut(pc1 + 256) -= *self.counter1.get_unchecked(pc1 + 256) >> CM_FAST_RATE;
-                *self.counter1.get_unchecked_mut(c1) -= *self.counter1.get_unchecked(c1) >> CM_MEDIUM_RATE;
-                *self.counter2.get_unchecked_mut(pc2 + idx) -= *self.counter2.get_unchecked(pc2 + idx) >> CM_SLOW_RATE;
-                *self.counter2.get_unchecked_mut(pc2 + idx + 1) -=
-                    *self.counter2.get_unchecked(pc2 + idx + 1) >> CM_SLOW_RATE;
-                new_ctx = new_ctx.wrapping_add(new_ctx);
-            } else {
-                *self.counter1.get_unchecked_mut(pc1 + 256) -=
-                    (*self.counter1.get_unchecked(pc1 + 256) - CM_PSCALE + 16) >> CM_FAST_RATE;
-                *self.counter1.get_unchecked_mut(c1) -= (*self.counter1.get_unchecked(c1) - CM_PSCALE + 16) >> CM_MEDIUM_RATE;
-                *self.counter2.get_unchecked_mut(pc2 + idx) -=
-                    (*self.counter2.get_unchecked(pc2 + idx) - CM_PSCALE + 16) >> CM_SLOW_RATE;
-                *self.counter2.get_unchecked_mut(pc2 + idx + 1) -=
-                    (*self.counter2.get_unchecked(pc2 + idx + 1) - CM_PSCALE + 16) >> CM_SLOW_RATE;
-                new_ctx = new_ctx.wrapping_add(new_ctx).wrapping_add(1);
-            }
+            adapt(self.counter1.get_unchecked_mut(pc1 + 256), target, CM_FAST_RATE);
+            adapt(self.counter1.get_unchecked_mut(c1), target, CM_MEDIUM_RATE);
+            adapt(self.counter2.get_unchecked_mut(pc2 + idx), target, CM_SLOW_RATE);
+            adapt(self.counter2.get_unchecked_mut(pc2 + idx + 1), target, CM_SLOW_RATE);
         }
 
         self.ctx = new_ctx;

@@ -1406,7 +1406,7 @@ fn encode_block89(data: &[u8], block_size: u32, extra: bool, checksum: Option<(u
 
     // Stage 2: RLT (real implementation, see rlt.rs)
     let mut rlt_dst = vec![0u8; rlt::max_encoded_len(stage1_out.len())];
-    let (stage2_out, skip_rlt, _dt_rlt): (Vec<u8>, u8, DataType) = match rlt::forward(&stage1_out, &mut rlt_dst, dt_exe) {
+    let (stage2_out, skip_rlt, _dt_rlt): (Vec<u8>, u8, DataType) = match rlt::forward(&stage1_out, &mut rlt_dst, dt_exe, extra) {
         Ok((_, n, dt)) => {
             rlt_dst.truncate(n);
             (rlt_dst, 0, dt)
