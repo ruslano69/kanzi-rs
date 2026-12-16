@@ -13,10 +13,10 @@ crate-type = ["cdylib"]
 [dependencies]
 # Renamed so it doesn't clash with this crate's own `kanzi` lib target.
 kanzi_core = { package = "kanzi", path = "../kanzi", default-features = false }
-pyo3 = { version = "0.26", features = ["extension-module"] }
+pyo3 = { version = "0.30", features = ["extension-module"] }
 
 [build-dependencies]
-pyo3-build-config = "0.26"
+pyo3-build-config = "0.30"
 
 [features]
 default = ["fast-sa"]

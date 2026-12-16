@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Python 3.15 support: the PyO3 bindings move from 0.26 (CPython 3.14 at
+  most) to 0.30, which builds against 3.15. Verified with a wheel built
+  and round-tripped on CPython 3.15.0b4 and 3.13; classifiers, the CI
+  matrix and the PyPI wheel interpreters now include 3.14 and 3.15.
+- LZP inverse: overlapping matches (distance below match length) are
+  copied by doubling the periodic run instead of byte by byte, as
+  kanzi-cpp does for short distances. On highly repetitive data the LZP
+  inverse alone ran 6-14x faster. Output is unchanged.
+- CM predictor: `update()` reuses the table offsets computed by `get()`
+  and adapts the counters without a branch on the bit. Level 7 decode of
+  a 32 MiB noisy table: about 3.6 s to 3.3 s single-threaded. Compressed
+  output is byte-identical.
+
 ## 0.2.3 — 2026-10-22
 
 - Reuse the BWT inverse workspace per decode worker across blocks at
